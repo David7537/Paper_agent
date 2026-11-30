@@ -11,3 +11,5 @@
 ¿Qué direcciones futuras de investigación proponen los autores?
 # Pregunta fuera de tema: el agente debe decir que no está en el artículo
 ¿Cuál es la capital de Francia?
+¿Cómo contribuye RAG a reducir las alucinaciones de los modelos de inteligencia artificial?
+¿Qué técnicas de reformulación de consultas se utilizan para mejorar la recuperación de información en los sistemas RAG?
