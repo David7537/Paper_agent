@@ -1,0 +1,13 @@
+# Banco de preguntas para los surveys incluidos (sirve para ambos). Una pregunta por línea.
+¿Cuál es el objetivo principal del survey?
+¿Qué taxonomía o clasificación de RAG propone el artículo?
+¿Cuáles son las etapas o componentes de un sistema RAG según los autores?
+¿Qué tipos de retrievers se describen?
+¿Qué técnicas de mejora (enhancements) de RAG se discuten?
+¿Qué benchmarks y métricas de evaluación de RAG se mencionan?
+¿En qué aplicaciones o modalidades se ha usado RAG?
+¿Qué muestra la figura 1 del artículo?
+¿Cuáles son las limitaciones actuales de los sistemas RAG?
+¿Qué direcciones futuras de investigación proponen los autores?
+# Pregunta fuera de tema: el agente debe decir que no está en el artículo
+¿Cuál es la capital de Francia?

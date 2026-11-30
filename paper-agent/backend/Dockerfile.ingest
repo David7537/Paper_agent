@@ -1,0 +1,11 @@
+# Imagen separada para Docling (trae torch y modelos de layout; la API se queda ligera)
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1 HF_HOME=/hf-cache
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/*
+WORKDIR /srv
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt "docling==2.153.0"
+COPY app ./app
+COPY ingest ./ingest
+ENTRYPOINT ["python", "-m", "ingest.ingest"]

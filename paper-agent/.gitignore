@@ -1,0 +1,7 @@
+.env
+node_modules/
+dist/
+__pycache__/
+# (los surveys incluidos sí se versionan)
+data/processed/*
+!data/processed/.gitkeep

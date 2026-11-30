@@ -1,0 +1,179 @@
+# Paper Agent — stack completo.
+#   CPU / Mac:      docker compose up -d --build
+#   GPU NVIDIA:     docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile vllm up -d --build
+#   Exponer (ngrok): agrega  --profile public
+name: paper-agent
+
+x-app-env: &app-env
+  POSTGRES_DSN: postgresql://${POSTGRES_USER:-agent}:${POSTGRES_PASSWORD:-agent}@postgres:5432/${POSTGRES_DB:-agent}
+  REDIS_URL: redis://redis:6379/0
+  OPENSEARCH_URL: http://opensearch:9200
+  MODELS_URL: http://models:8001
+  EMBED_DIM: ${EMBED_DIM:-1024}
+  RERANK_ENABLED: ${RERANK_ENABLED:-true}
+  PYDANTIC_AI_NO_BANNER: "1"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agent}
+      POSTGRES_DB: ${POSTGRES_DB:-agent}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agent}"]
+      interval: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  opensearch:
+    image: opensearchproject/opensearch:2.19.2
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"        # sólo para desarrollo/clase
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    volumes: [osdata:/usr/share/opensearch/data]
+    ports: ["9200:9200"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      retries: 30
+
+  # Embeddings (Nemotron-3-Embed-1B) + reranker (llama-nemotron-rerank-1b-v2) desde Hugging Face
+  models:
+    build: { context: ./models }
+    restart: unless-stopped
+    environment:
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}   # Xet a veces se atora dentro de Docker
+      HF_TOKEN: ${HF_TOKEN:-}
+      EMBED_MODEL: ${EMBED_MODEL:-nvidia/Nemotron-3-Embed-1B-BF16}
+      EMBED_DIM: ${EMBED_DIM:-1024}
+      RERANK_MODEL: ${RERANK_MODEL:-nvidia/llama-nemotron-rerank-1b-v2}
+      RERANK_ENABLED: ${RERANK_ENABLED:-true}
+    volumes: [hfcache:/hf-cache]
+    ports: ["8001:8001"]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://localhost:8001/health')\""]
+      interval: 15s
+      retries: 20
+      start_period: 3600s  # la primera vez descarga ~5 GB de modelos de Hugging Face
+
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-16384}
+      OLLAMA_KEEP_ALIVE: 30m
+    volumes: [ollama:/root/.ollama]
+    ports: ["11434:11434"]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      retries: 30
+
+  # Descarga el modelo de Ollama una sola vez y termina
+  ollama-pull:
+    image: ollama/ollama:latest
+    depends_on: { ollama: { condition: service_healthy } }
+    environment: { OLLAMA_HOST: http://ollama:11434 }
+    entrypoint: ["sh", "-c", "ollama pull ${OLLAMA_MODEL:-nemotron-3-nano:4b} && echo listo"]
+    restart: "no"
+
+  # Qwen2.5-VL-7B-Instruct servido con vLLM (requiere GPU NVIDIA; ver docker-compose.gpu.yml)
+  vllm:
+    image: vllm/vllm-openai:latest
+    profiles: ["vllm"]
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HOME: /hf-cache
+    volumes: [hfcache:/hf-cache]
+    ipc: host
+    ports: ["8000:8000"]
+    command:
+      - --model=${VLLM_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}
+      - --max-model-len=${VLLM_MAX_MODEL_LEN:-16384}
+      - --gpu-memory-utilization=${VLLM_GPU_UTIL:-0.85}
+      - '--limit-mm-per-prompt={"image":2}'
+      - --enable-auto-tool-choice
+      - --tool-call-parser=hermes
+      - --api-key=${VLLM_API_KEY:-EMPTY}
+
+  api:
+    build: { context: ./backend }
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      DEFAULT_BACKEND: ${DEFAULT_BACKEND:-ollama}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434/v1}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-nemotron-3-nano:4b}
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-}
+      VLLM_MODEL: ${VLLM_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}
+      VLLM_API_KEY: ${VLLM_API_KEY:-EMPTY}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-cambia-esto}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      opensearch: { condition: service_healthy }
+      models: { condition: service_healthy }
+    ports: ["8080:8000"]
+
+  # Ingesta one-shot:  docker compose run --rm ingest /data/papers/survey1_rag_aigc_dse2026.pdf --recreate
+  ingest:
+    build: { context: ./backend, dockerfile: Dockerfile.ingest }
+    profiles: ["tools"]
+    environment:
+      <<: *app-env
+      HF_TOKEN: ${HF_TOKEN:-}
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
+      DESCRIBE_PICTURES: ${DESCRIBE_PICTURES:-false}
+      VLM_BASE_URL: ${VLM_BASE_URL:-http://vllm:8000/v1}
+      VLM_MODEL: ${VLM_MODEL:-Qwen/Qwen2.5-VL-7B-Instruct}
+      VLLM_API_KEY: ${VLLM_API_KEY:-EMPTY}
+      CHUNK_MAX_TOKENS: ${CHUNK_MAX_TOKENS:-512}
+    volumes:
+      - ./data:/data
+      - hfcache:/hf-cache
+    depends_on:
+      opensearch: { condition: service_healthy }
+      models: { condition: service_healthy }
+
+  frontend:
+    build: { context: ./frontend }
+    restart: unless-stopped
+    depends_on: [api]
+    ports: ["3000:80"]
+
+  # Túnel público para la demo: https://<algo>.ngrok-free.app → frontend (UI + /api + /admin)
+  ngrok:
+    image: ngrok/ngrok:latest
+    profiles: ["public"]
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    command: ["http", "frontend:80", "--log", "stdout"]
+    depends_on: [frontend]
+    ports: ["4040:4040"]   # inspector de ngrok: http://localhost:4040
+
+volumes:
+  pgdata:
+  redisdata:
+  osdata:
+  hfcache:
+  ollama:

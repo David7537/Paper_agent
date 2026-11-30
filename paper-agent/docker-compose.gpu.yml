@@ -1,0 +1,29 @@
+# Override para máquinas con GPU NVIDIA (Linux + nvidia-container-toolkit).
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile vllm up -d --build
+# Con una sola GPU de 24 GB caben: vLLM (Qwen2.5-VL-7B, ~0.6 de la VRAM) + Ollama nemotron-3-nano:4b + modelos HF de 1B.
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu]
+
+services:
+  vllm:
+    <<: *gpu
+  ollama:
+    <<: *gpu
+  models:
+    <<: *gpu
+    build:
+      context: ./models
+      args:
+        TORCH_INDEX: https://download.pytorch.org/whl/cu128
+  api:
+    environment:
+      VLLM_BASE_URL: ${VLLM_BASE_URL:-http://vllm:8000/v1}
+  ingest:
+    environment:
+      DESCRIBE_PICTURES: ${DESCRIBE_PICTURES:-true}
